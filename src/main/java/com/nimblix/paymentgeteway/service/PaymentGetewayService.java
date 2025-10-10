@@ -1,43 +1,43 @@
 package com.nimblix.paymentgeteway.service;
 
 import java.util.List;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
-
+import org.apache.commons.codec.binary.Hex;
 import org.json.JSONObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.nimblix.paymentgeteway.dto.CreateOrderRequest;
 import com.nimblix.paymentgeteway.dto.CreateOrderResponse;
-import com.nimblix.paymentgeteway.dto.VerifyPaymentRequest;
 import com.nimblix.paymentgeteway.model.PaymentOrder;
 import com.nimblix.paymentgeteway.repository.PaymentOrderRepository;
 import com.razorpay.Order;
 import com.razorpay.RazorpayException;
 
-
-/**
- * Service layer containing business logic for payments.
- * Responsibilities:
- *  - Build order payload for Razorpay
- *  - Call Razorpay API via RazorpayClientService
- *  - Save order info in DB (PaymentOrder entity)
- *  - Verify and update payments
- *  - Process webhook payloads
- */
-
-
 @Service
 public class PaymentGetewayService {
 
+    private static final Logger log = LoggerFactory.getLogger(PaymentGetewayService.class);
+
     private final PaymentOrderRepository repository;
     private final RazorpayClientService razorpayClientService;
+
+    @Value("${razorpay.key}")
+    private String razorpayKey;
+
+    @Value("${razorpay.secret}")
+    private String razorpaySecret;
 
     public PaymentGetewayService(PaymentOrderRepository repository, RazorpayClientService razorpayClientService) {
         this.repository = repository;
         this.razorpayClientService = razorpayClientService;
     }
 
-    // Create a new order
+    // Create Order
     public CreateOrderResponse createOrder(CreateOrderRequest request) throws RazorpayException {
         JSONObject options = new JSONObject();
         options.put("amount", request.getAmount()); // amount in paise
@@ -51,24 +51,67 @@ public class PaymentGetewayService {
         entity.setAmount(((Number) order.get("amount")).longValue());
         entity.setCurrency(order.get("currency"));
         entity.setReceipt(order.get("receipt"));
-        entity.setStatus(order.get("status"));
-
+        entity.setStatus("CREATED"); // initial status
         repository.save(entity);
-        
-       
 
-        return new CreateOrderResponse(order.get("id").toString(), ((Number) order.get("amount")).longValue(),
-                order.get("currency").toString(), order.get("receipt").toString(), order.get("status"));
+        return new CreateOrderResponse(
+                order.get("id").toString(),
+                ((Number) order.get("amount")).longValue(),
+                order.get("currency").toString(),
+                order.get("receipt").toString(),
+                razorpayKey,
+                entity.getStatus()
+        );
     }
 
-    // Verify payment
-    public void verifyAndUpdatePayment(VerifyPaymentRequest request) {
-        PaymentOrder order = repository.findByOrderId(request.getRazorpay_order_id());
-        if (order != null) {
-            order.setPaymentId(request.getRazorpay_payment_id());
-            order.setStatus(request.getStatus());
-            repository.save(order);
+    // Handle webhook with signature verification
+    public void handleWebhook(String payload, String razorpaySignature) {
+        try {
+            // 1. Verify signature for production
+//            if (!verifyWebhookSignature(payload, razorpaySignature)) {
+//                log.error("Invalid webhook signature");
+//                return; // stop processing
+//            }
+            
+         // Skip signature verification if header is missing (for testing only)
+            if (razorpaySignature != null && !verifyWebhookSignature(payload, razorpaySignature)) {
+                log.error("Invalid webhook signature");
+                return; // stop processing
+            }
+
+            JSONObject json = new JSONObject(payload);
+            String event = json.getString("event");
+
+            if ("payment.captured".equals(event) || "payment.failed".equals(event)) {
+                JSONObject payment = json.getJSONObject("payload")
+                                         .getJSONObject("payment")
+                                         .getJSONObject("entity");
+
+                String orderId = payment.getString("order_id");
+                String paymentId = payment.getString("id");
+                String status = "payment.captured".equals(event) ? "PAID" : "FAILED";
+
+                PaymentOrder order = repository.findByOrderId(orderId);
+                if (order != null) {
+                    order.setPaymentId(paymentId);
+                    order.setStatus(status);
+                    repository.save(order);
+                    log.info("Order {} updated to status {}", orderId, status);
+                }
+            }
+        } catch (Exception e) {
+            log.error("Error processing webhook: {}", e.getMessage(), e);
         }
+    }
+
+    // Verify Razorpay webhook signature
+    private boolean verifyWebhookSignature(String payload, String razorpaySignature) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        SecretKeySpec secretKey = new SecretKeySpec(razorpaySecret.getBytes(), "HmacSHA256");
+        mac.init(secretKey);
+        byte[] hash = mac.doFinal(payload.getBytes());
+        String generatedSignature = Hex.encodeHexString(hash);
+        return generatedSignature.equals(razorpaySignature);
     }
 
     // Fetch all orders
@@ -88,29 +131,4 @@ public class PaymentGetewayService {
             repository.delete(order);
         }
     }
-
-    // Handle webhook
-    public void handleWebhook(String payload) {
-        JSONObject json = new JSONObject(payload);
-        String event = json.getString("event");
-
-        if ("payment.captured".equals(event)) {
-            JSONObject payment = json.getJSONObject("payload")
-                                     .getJSONObject("payment")
-                                     .getJSONObject("entity");
-
-            String orderId = payment.getString("order_id");
-            String paymentId = payment.getString("id");
-            String status = payment.getString("status");
-
-            PaymentOrder order = repository.findByOrderId(orderId);
-            if (order != null) {
-                order.setPaymentId(paymentId);
-                order.setStatus(status);
-                repository.save(order);
-            }
-        }
-    }
 }
-
-

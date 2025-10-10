@@ -5,16 +5,20 @@ import jakarta.validation.constraints.NotNull;
 
 /**
  * DTO for create-order request from frontend.
- * - amount should be in paise (Long) and >= 1
+ * Only the amount is required.
  */
-
 public class CreateOrderRequest {
 
-	@NotNull
-	@Min(1)
-	private Long amount; // paise
+    @NotNull
+    @Min(1)
+    private Long amount; // amount in paise
 
+    public Long getAmount() {
+        return amount;
+    }
 
-	public Long getAmount() { return amount; }
-	public void setAmount(Long amount) { this.amount = amount; }
+    public void setAmount(Long amount) {
+        this.amount = amount;
+    }
 }
+
